@@ -1,0 +1,72 @@
+name: Doomsday 4DX watch
+
+on:
+  schedule:
+    # Every hour at minute 17 (UTC), only on 15-24 December.
+    # monitor.py itself also stops after 24 Dec 2026 23:59 IST.
+    - cron: "17 * 15-24 12 *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = normal run | debug = diagnostics + probes already-open dates | test-telegram = only sends a test message"
+        type: choice
+        default: check
+        options:
+          - check
+          - debug
+          - test-telegram
+
+permissions:
+  contents: write
+
+concurrency:
+  group: doomsday-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        if: ${{ inputs.mode != 'test-telegram' }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Run watcher
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODE: ${{ inputs.mode }}
+          # set to "false" if you only want a message when something is found or a site fails
+          SEND_FALSE_UPDATES: "true"
+        run: python monitor.py
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-run-${{ github.run_number }}
+          path: debug/
+          retention-days: 2
+          if-no-files-found: ignore
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "doomsday-watch"
+          git config user.email "doomsday-watch@users.noreply.github.com"
+          git add state.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Update watcher state"
+            git pull --rebase --autostash || true
+            git push || true
+          fi
